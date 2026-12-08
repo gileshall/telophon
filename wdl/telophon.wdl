@@ -34,7 +34,7 @@ workflow Telophon {
     # assemble; the failures are listed in errors.parquet.
     Boolean allow_failed_samples = false
 
-    String docker
+    String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-a45a0b7-dirty"
     Int scan_cpu = 16
     Int scan_memory_gb = 32
     Int samples_in_flight = 32
