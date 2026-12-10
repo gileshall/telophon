@@ -36,4 +36,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /telophon /usr/local/bin/telophon
 COPY resources /opt/telophon/resources
+# Progress and retry causes go to stderr; errors alone are not enough to
+# diagnose a failed shard.
+ENV RUST_LOG=info
 RUN telophon --version

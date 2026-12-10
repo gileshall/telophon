@@ -158,6 +158,7 @@ task ScanShard {
 
   command <<<
     set -euo pipefail
+    export RUST_LOG="${RUST_LOG:-info}"
     results="~{sub(results_prefix, "/+$", "")}/samples/~{shard}/"
     # The FASTA index must sit next to the FASTA.
     ln -s "~{ref_fasta}" ref.fa

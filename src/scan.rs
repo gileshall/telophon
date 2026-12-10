@@ -713,48 +713,59 @@ pub async fn run(
         .collect();
     log::info!("{} samples to scan, {} already done", todo.len(), summary.skipped);
     let n = todo.len();
+    // Each sample writes its own outcome inside its future. Awaiting a write
+    // in the loop below would stop polling the stream, freezing every other
+    // sample's downloads; their unread bodies then fill the shared HTTP/2
+    // connection window and the write's response can never arrive.
     let mut results = futures::stream::iter(todo.into_iter().map(|spec| {
         let sh = sh.clone();
         async move {
-            let r = scan_sample(&sh, &spec).await;
-            (spec, r)
+            let outcome = match scan_sample(&sh, &spec).await {
+                Ok(res) => {
+                    let body = serde_json::to_vec(&res)?;
+                    sh.io.write(&out.join(&result_name(&spec.sample_id)), Bytes::from(body), "application/json").await?;
+                    Ok(format!(
+                        "{} ranges, {:.1} MB, {:.1}s",
+                        res.requests,
+                        res.plan.bytes_fetched as f64 / 1e6,
+                        res.timing.wall_seconds
+                    ))
+                }
+                Err(e) => {
+                    let err = SampleError {
+                        schema_version: SCHEMA_VERSION,
+                        telophon_version: env!("CARGO_PKG_VERSION").to_string(),
+                        sample_id: spec.sample_id.clone(),
+                        cram: spec.cram.to_string(),
+                        error: format!("{e:#}"),
+                    };
+                    sh.io
+                        .write(
+                            &out.join(&error_name(&spec.sample_id)),
+                            Bytes::from(serde_json::to_vec(&err)?),
+                            "application/json",
+                        )
+                        .await?;
+                    Err(err.error)
+                }
+            };
+            anyhow::Ok((spec, outcome))
         }
     }))
     .buffer_unordered(samples_in_flight);
     let mut done = 0usize;
-    while let Some((spec, r)) = results.next().await {
+    while let Some(finished) = results.next().await {
+        let (spec, outcome) = finished?;
         done += 1;
-        match r {
-            Ok(res) => {
-                let body = serde_json::to_vec(&res)?;
-                sh.io.write(&out.join(&result_name(&spec.sample_id)), Bytes::from(body), "application/json").await?;
-                log::info!(
-                    "[{done}/{n}] {}: {} ranges, {:.1} MB, {:.1}s",
-                    spec.sample_id,
-                    res.requests,
-                    res.plan.bytes_fetched as f64 / 1e6,
-                    res.timing.wall_seconds
-                );
+        match outcome {
+            Ok(stats) => {
+                log::info!("[{done}/{n}] {}: {stats}", spec.sample_id);
                 summary.succeeded += 1;
             }
-            Err(e) => {
-                log::error!("[{done}/{n}] {} failed: {e:#}", spec.sample_id);
-                let err = SampleError {
-                    schema_version: SCHEMA_VERSION,
-                    telophon_version: env!("CARGO_PKG_VERSION").to_string(),
-                    sample_id: spec.sample_id.clone(),
-                    cram: spec.cram.to_string(),
-                    error: format!("{e:#}"),
-                };
-                sh.io
-                    .write(
-                        &out.join(&error_name(&spec.sample_id)),
-                        Bytes::from(serde_json::to_vec(&err)?),
-                        "application/json",
-                    )
-                    .await?;
+            Err(error) => {
+                log::error!("[{done}/{n}] {} failed: {error}", spec.sample_id);
                 summary.failed.push(spec.sample_id);
-                summary.errors.push(err.error);
+                summary.errors.push(error);
             }
         }
     }
