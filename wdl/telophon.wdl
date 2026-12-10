@@ -37,7 +37,7 @@ workflow Telophon {
     # cause (see `telophon scan --help`) instead of 3.
     Boolean diagnostic_exit = false
 
-    String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-78a21fb"
+    String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-bab4b5c"
     Int scan_cpu = 16
     Int scan_memory_gb = 32
     Int samples_in_flight = 32
