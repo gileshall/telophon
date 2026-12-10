@@ -628,6 +628,69 @@ pub struct RunSummary {
     pub skipped: usize,
     pub succeeded: usize,
     pub failed: Vec<String>,
+    /// Error text of each failed sample, in the order of `failed`.
+    pub errors: Vec<String>,
+}
+
+/// Coarse cause of a sample failure, with the exit status `scan
+/// --diagnostic-exit` reports for it. A job's exit status is visible where
+/// its logs are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureClass {
+    Mixed = 39,
+    BadRequest = 40,
+    Unauthenticated = 41,
+    RequesterPays = 42,
+    ServicePerimeter = 43,
+    Forbidden = 44,
+    NotFound = 45,
+    OtherHttp = 46,
+    Credentials = 47,
+    Network = 48,
+    Reference = 49,
+    Other = 50,
+}
+
+impl FailureClass {
+    pub fn of(error: &str) -> Self {
+        let e = error.to_ascii_lowercase();
+        let has = |needle: &str| e.contains(needle);
+        if has("google access token") || has("google credentials") {
+            Self::Credentials
+        } else if has("userprojectmissing") || has("requester pays") {
+            Self::RequesterPays
+        } else if has("http 403") {
+            if has("vpcservicecontrols") || has("organization's policy") {
+                Self::ServicePerimeter
+            } else {
+                Self::Forbidden
+            }
+        } else if has("http 400") {
+            Self::BadRequest
+        } else if has("http 401") {
+            Self::Unauthenticated
+        } else if has("http 404") {
+            Self::NotFound
+        } else if has("http ") {
+            Self::OtherHttp
+        } else if has("giving up after") || has("error sending request") || has("timed out") {
+            Self::Network
+        } else if has("reference") || has("md5") || has("fasta") {
+            Self::Reference
+        } else {
+            Self::Other
+        }
+    }
+
+    /// The class shared by every error, or `Mixed`.
+    pub fn of_all(errors: &[String]) -> Self {
+        let mut classes = errors.iter().map(|e| Self::of(e));
+        match classes.next() {
+            Some(first) if classes.all(|c| c == first) => first,
+            Some(_) => Self::Mixed,
+            None => Self::Other,
+        }
+    }
 }
 
 /// Scan every sample without a result under `out`, `samples_in_flight` at a
@@ -691,6 +754,7 @@ pub async fn run(
                     )
                     .await?;
                 summary.failed.push(spec.sample_id);
+                summary.errors.push(err.error);
             }
         }
     }
@@ -700,6 +764,24 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_classes() {
+        let class = |e: &str| FailureClass::of(e);
+        assert_eq!(class("fetching Google access token: no metadata server"), FailureClass::Credentials);
+        assert_eq!(class("size of gs://b/o: HTTP 400 Bad Request: UserProjectMissing"), FailureClass::RequesterPays);
+        assert_eq!(
+            class("HTTP 403 Forbidden: Request is prohibited by organization's policy. vpcServiceControlsUniqueIdentifier: x"),
+            FailureClass::ServicePerimeter
+        );
+        assert_eq!(class("HTTP 403 Forbidden: does not have storage.objects.get access"), FailureClass::Forbidden);
+        assert_eq!(class("HTTP 404 Not Found: No such object"), FailureClass::NotFound);
+        assert_eq!(class("read x: giving up after 5 attempts: error sending request"), FailureClass::Network);
+        assert_eq!(class("block crc mismatch"), FailureClass::Other);
+        let all = |e: &[&str]| FailureClass::of_all(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(all(&["HTTP 404 a", "HTTP 404 b"]), FailureClass::NotFound);
+        assert_eq!(all(&["HTTP 404 a", "HTTP 403 b"]), FailureClass::Mixed);
+    }
 
     #[test]
     fn manifest() {

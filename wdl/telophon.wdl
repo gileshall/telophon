@@ -33,6 +33,9 @@ workflow Telophon {
     # When true, shards whose scan finished with some samples failed still
     # assemble; the failures are listed in errors.parquet.
     Boolean allow_failed_samples = false
+    # When true, a shard with failed samples exits with a status naming the
+    # cause (see `telophon scan --help`) instead of 3.
+    Boolean diagnostic_exit = false
 
     String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-968b758"
     Int scan_cpu = 16
@@ -64,6 +67,7 @@ workflow Telophon {
         read_length = read_length,
         user_project = user_project,
         allow_failed_samples = allow_failed_samples,
+        diagnostic_exit = diagnostic_exit,
         docker = docker,
         cpu = scan_cpu,
         memory_gb = scan_memory_gb,
@@ -77,6 +81,7 @@ workflow Telophon {
   output {
     Array[File] shard_tables = flatten(ScanShard.tables)
     Array[Int] shard_failed = ScanShard.failed
+    Array[File] shard_errors = ScanShard.errors
   }
 }
 
@@ -138,6 +143,7 @@ task ScanShard {
     String read_length
     String? user_project
     Boolean allow_failed_samples
+    Boolean diagnostic_exit
     String docker
     Int cpu
     Int memory_gb
@@ -168,10 +174,12 @@ task ScanShard {
       --read-length ~{read_length} \
       --samples-in-flight ~{samples_in_flight} \
       --max-requests ~{max_requests} \
+      --errors-out scan_errors.tsv \
+      ~{if diagnostic_exit then "--diagnostic-exit" else ""} \
       ~{"--user-project " + user_project} \
       || rc=$?
-    # Exit status 3: every sample was attempted and some failed.
-    if [ "$rc" -eq 3 ] && [ "~{allow_failed_samples}" = "true" ]; then
+    # A non-empty error file: every sample was attempted and some failed.
+    if [ "$rc" -ne 0 ] && [ -s scan_errors.tsv ] && [ "~{allow_failed_samples}" = "true" ]; then
       echo "scan finished with failed samples; continuing" >&2
     elif [ "$rc" -ne 0 ]; then
       exit "$rc"
@@ -193,6 +201,7 @@ task ScanShard {
   output {
     Array[File] tables = glob("tables/*.parquet")
     Int failed = read_int("failed.txt")
+    File errors = "scan_errors.tsv"
   }
 
   runtime {

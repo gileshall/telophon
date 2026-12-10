@@ -189,6 +189,16 @@ enum Cmd {
         read_length: scan::ReadLength,
         #[arg(long, default_value_t = 10_000)]
         location_bin: i64,
+        /// When samples fail, exit with a status naming the cause instead of
+        /// 3: 40 bad request, 41 unauthenticated, 42 requester pays, 43
+        /// service perimeter, 44 forbidden, 45 not found, 46 other HTTP
+        /// status, 47 credentials, 48 network, 49 reference, 50 other, 39
+        /// when the causes differ.
+        #[arg(long)]
+        diagnostic_exit: bool,
+        /// Also write sample_id and error, tab separated, to this local file.
+        #[arg(long)]
+        errors_out: Option<PathBuf>,
     },
     /// Collect per-sample results into Parquet tables.
     Assemble {
@@ -255,6 +265,8 @@ fn main() -> Result<()> {
             location_min_repeats,
             location_bin,
             read_length,
+            diagnostic_exit,
+            errors_out,
         } => {
             let decode_threads = match decode_threads {
                 Some(n) => n,
@@ -317,8 +329,23 @@ fn main() -> Result<()> {
                 summary.skipped,
                 summary.failed.len()
             );
+            if let Some(path) = &errors_out {
+                let mut text = String::new();
+                for (id, error) in summary.failed.iter().zip(&summary.errors) {
+                    text.push_str(&format!("{id}\t{}\n", error.replace(['\t', '\n', '\r'], " ")));
+                }
+                std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            }
             if !summary.failed.is_empty() {
                 eprintln!("error: {} samples failed: {}", summary.failed.len(), summary.failed.join(", "));
+                for (id, error) in summary.failed.iter().zip(&summary.errors) {
+                    eprintln!("error: {id}: {error}");
+                }
+                if diagnostic_exit {
+                    let class = scan::FailureClass::of_all(&summary.errors);
+                    eprintln!("error: failure class {class:?}");
+                    std::process::exit(class as i32);
+                }
                 std::process::exit(SAMPLES_FAILED_EXIT);
             }
             Ok(())
