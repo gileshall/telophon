@@ -15,7 +15,7 @@ workflow MakeManifest {
   input {
     File cram_manifest
     File samples
-    String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-968b758"
+    String docker = "us-central1-docker.pkg.dev/broad-dsde-methods/telophon/telophon:0.1.0-78a21fb"
   }
 
   call ResolveSamples {
